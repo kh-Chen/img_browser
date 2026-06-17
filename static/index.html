@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+    <title>图片浏览器</title>
+    <link rel="stylesheet" href="css/style.css?v=6">
+</head>
+<body>
+    <div id="welcome-screen" class="screen active">
+        <div class="welcome-content">
+            <div class="welcome-main">
+                <h1 class="welcome-title">图片浏览器</h1>
+                <p class="welcome-desc">选择一个目录开始浏览图片</p>
+                <div class="mode-toggle" role="group" aria-label="排序模式">
+                    <span class="mode-toggle-label" data-mode="sequential">顺序</span>
+                    <label class="toggle-switch">
+                        <input id="mode-random-toggle" type="checkbox" checked>
+                        <span class="toggle-slider"></span>
+                    </label>
+                    <span class="mode-toggle-label active" data-mode="random">随机</span>
+                </div>
+                <button id="btn-select-dir" class="btn-primary">选择目录</button>
+            </div>
+            <div id="dir-history" class="dir-history">
+                <div class="dir-history-header">
+                    <span class="dir-history-title">最近选择</span>
+                    <button id="btn-clear-history" class="btn-text" type="button">清空</button>
+                </div>
+                <div id="dir-history-list" class="dir-history-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="dir-modal" class="modal" style="display:none">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>选择目录</h2>
+                <button id="btn-modal-close" class="btn-icon">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div id="dir-path-input-wrap">
+                    <input id="dir-path-input" type="text" placeholder="可直接输入路径跳转..." class="input-path">
+                    <button id="btn-goto" class="btn-secondary">跳转</button>
+                </div>
+                <div id="dir-current-path" class="dir-current-path"></div>
+                <div id="dir-list" class="dir-list"></div>
+            </div>
+            <div class="modal-footer">
+                <button id="btn-select-current" class="btn-primary" disabled>浏览此目录</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="browse-screen" class="screen">
+        <header class="browse-header">
+            <button id="btn-back" class="btn-icon header-btn">&#8592;</button>
+            <h2 id="browse-title" class="header-title"></h2>
+            <span id="browse-count" class="header-count"></span>
+        </header>
+        <div id="masonry-scroll" class="masonry-scroll">
+            <div id="masonry" class="masonry"></div>
+        </div>
+        <div id="loading-indicator" class="loading" style="display:none">
+            <div class="spinner"></div>
+            <span>加载中...</span>
+        </div>
+    </div>
+
+    <div id="viewer-modal" class="viewer-modal" style="display:none">
+        <div class="viewer-toolbar">
+            <button id="btn-viewer-close" class="btn-icon viewer-btn">&#10005;</button>
+            <button id="btn-viewer-group" class="btn-viewer-group viewer-btn" type="button">同组</button>
+        </div>
+        <div id="viewer-container" class="viewer-container">
+            <img id="viewer-image" class="viewer-image" src="" alt="">
+        </div>
+        <div id="group-panel" class="group-panel" style="display:none">
+            <div class="group-panel-header">
+                <span id="group-panel-title" class="group-panel-title"></span>
+                <button id="btn-group-collapse" class="btn-group-collapse" type="button">收起 &#8743;</button>
+            </div>
+            <div id="group-filmstrip" class="group-filmstrip"></div>
+        </div>
+    </div>
+
+    <div id="delete-modal" class="modal" style="display:none">
+        <div class="modal-overlay"></div>
+        <div class="modal-content modal-sm">
+            <div class="modal-header">
+                <h2>确认删除</h2>
+            </div>
+            <div class="modal-body">
+                <p id="delete-filename" class="delete-filename"></p>
+                <p class="delete-warning">此操作不可恢复，确定要删除吗？</p>
+            </div>
+            <div class="modal-footer">
+                <button id="btn-delete-cancel" class="btn-secondary">取消</button>
+                <button id="btn-delete-confirm" class="btn-danger">删除</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast" style="display:none"></div>
+
+    <script src="js/app.js?v=8"></script>
+</body>
+</html>

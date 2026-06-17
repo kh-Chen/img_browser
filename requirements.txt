@@ -1,0 +1,4 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+Pillow>=10.0.0
+tomli; python_version<'3.11'

@@ -1,0 +1,27 @@
+# 图片浏览器配置文件
+
+[server]
+# 服务监听地址
+host = "127.0.0.1"
+# 服务监听端口
+port = 60007
+
+[app]
+# Nginx 反代路径前缀，例如设为 "/imgbrowser" 则所有 URL 路径会加上该前缀
+# 部署时 Nginx 配置 location /imgbrowser { proxy_pass http://127.0.0.1:8000; }
+# 不使用反代时留空即可
+path_prefix = "/images"
+
+# 允许浏览的根目录，用户只能选择该目录下的子目录
+# 留空表示不限制，用户可以选择服务器上的任意目录
+allowed_root = ""
+
+# 缩略图尺寸（最长边像素）
+thumbnail_size = 1080
+
+# 查看器预览尺寸（最长边像素；分组滑动等用 WebP，比原图快）
+viewer_size = 1920
+
+[scan]
+# 支持的图片扩展名
+extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".svg"]
