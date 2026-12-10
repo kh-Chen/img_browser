@@ -146,15 +146,19 @@ async def get_image_group(image_id: str, request: Request):
 
 @router.delete("/api/images/{image_id}")
 async def delete_image(image_id: str, request: Request):
-    """删除指定图片"""
+    """删除指定图片；仅允许删除当前选中目录（base_dir）下的文件。"""
     base_dir = request.app.state.base_dir
     if not base_dir:
         raise HTTPException(status_code=400, detail="尚未选择目录")
 
     full_path = resolve_image_path(base_dir, image_id)
+    # 删除前用真实路径再次校验，确保目标仍在当前选中目录内
+    real_path = os.path.realpath(full_path)
+    if not is_subpath(real_path, base_dir):
+        raise HTTPException(status_code=403, detail="路径不在当前选中目录内")
 
     try:
-        os.remove(full_path)
+        os.remove(real_path)
         return {"success": True, "message": "删除成功"}
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")
