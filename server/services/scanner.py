@@ -28,6 +28,18 @@ _WIN_BLOCKED_NAMES = {
 
 _NATURAL_SPLIT = re.compile(r"(\d+)")
 
+# 扫描深度语义：选中目录为第 1 层，最多再向下 2 层子目录（合计最多 3 层）。
+# 例：base/a.jpg、base/d1/b.jpg、base/d1/d2/c.jpg 会收录；base/d1/d2/d3/d.jpg 不会。
+MAX_SCAN_DEPTH = 3
+
+
+def _dir_depth(root: str, base: str) -> int:
+    """相对 base 的目录层数：base 本身为 1，每多一层子目录 +1。"""
+    rel = os.path.relpath(root, base)
+    if rel in (".", ""):
+        return 1
+    return 1 + rel.count(os.sep) + (0 if rel.endswith(os.sep) else 1)
+
 
 def natural_sort_key(text: str) -> list:
     """自然排序键：img2 < img10"""
@@ -68,8 +80,13 @@ def scan_images(directory: str) -> list[dict]:
         return images
 
     for root, dirs, files in os.walk(directory):
+        depth = _dir_depth(root, directory)
         # 跳过系统敏感目录，不递归进入
         dirs[:] = sorted(d for d in dirs if not _is_blocked_dir(os.path.join(root, d)))
+        # 已达最大深度时不再进入更深层子目录
+        if depth >= MAX_SCAN_DEPTH:
+            dirs.clear()
+
         for filename in sorted(files):
             ext = os.path.splitext(filename)[1].lower()
             if ext in extensions:

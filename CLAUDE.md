@@ -38,7 +38,7 @@ pytest tests/test_xxx.py -k "test_name"
 - `original.py` — `/api/original/{id}` 原图
 
 **服务** (`server/services/`):
-- `scanner.py` — `os.walk` 递归扫描；base64url 编码相对路径为 ID；扫描时跳过系统敏感目录
+- `scanner.py` — `os.walk` 递归扫描（选中目录为第 1 层，最多 3 层）；base64url 编码相对路径为 ID；扫描时跳过系统敏感目录
 - `thumbnail.py` — Pillow 内存生成 WebP，不写磁盘
 - `shuffle.py` — Fisher-Yates 洗牌，支持 seed（SHA256 哈希后喂给 `random.Random`）
 - `groups.py` — 同目录下按文件名前缀识别同组图片，`find_group_members()`
@@ -64,9 +64,10 @@ pytest tests/test_xxx.py -k "test_name"
 2. **路径安全**: 所有文件操作前必须 `is_subpath()` 校验，防止 `../` 遍历
 3. **缩略图纯内存生成**: 不落盘、不缓存，每次请求动态生成 WebP。图片元数据（宽高、文件大小）通过响应头返回，前端在加载缩略图时读取
 4. **扫描不读元数据**: `scan_images` 只做文件名匹配，不打开图片读取尺寸，不调用 `os.stat`。选择目录的响应速度大幅提升
-5. **配置不缓存**: `load_config()` 每次从文件读取，修改 `config.toml` 即刻生效（无需重启）
-6. **反代支持**: 根路径直接返回 `index.html`；`config.toml` 中 `path_prefix` 为预留项，当前未在代码中读取，由 Nginx 剥离前缀转发即可
-7. **虚拟列表高度动态调整**: 初始用估算高度占位，加载缩略图后按原图宽高比计算真实高度，更新 DOM 和位置缓存
+5. **扫描深度上限**: 选中目录为第 1 层，最多再向下 2 层子目录（合计 3 层）。目录浏览 `/api/dirs` 仅列直接子目录，不无限递归
+6. **配置不缓存**: `load_config()` 每次从文件读取，修改 `config.toml` 即刻生效（无需重启）
+7. **反代支持**: 根路径直接返回 `index.html`；`config.toml` 中 `path_prefix` 为预留项，当前未在代码中读取，由 Nginx 剥离前缀转发即可
+8. **虚拟列表高度动态调整**: 初始用估算高度占位，加载缩略图后按原图宽高比计算真实高度，更新 DOM 和位置缓存
 
 ## 配置文件
 
