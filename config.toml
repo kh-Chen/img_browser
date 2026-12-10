@@ -14,7 +14,7 @@ path_prefix = "/images"
 
 # 允许浏览的根目录，用户只能选择该目录下的子目录
 # 留空表示不限制，用户可以选择服务器上的任意目录
-allowed_root = ""
+allowed_root = "/mnt/f/images"
 
 # 缩略图尺寸（最长边像素）
 thumbnail_size = 1080
