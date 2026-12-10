@@ -448,6 +448,57 @@
         }
     }
 
+    function getActiveImageCount() {
+        var n = 0;
+        for (var i = 0; i < images.length; i++) {
+            if (!images[i].deleted) n++;
+        }
+        return n;
+    }
+
+    function findImageIndexById(id) {
+        for (var i = 0; i < images.length; i++) {
+            if (images[i].id === id) return i;
+        }
+        return -1;
+    }
+
+    function applyDeletedOverlay(item) {
+        if (!item || item.querySelector('.masonry-item-deleted')) return;
+        var cover = document.createElement('div');
+        cover.className = 'masonry-item-deleted';
+        cover.setAttribute('aria-hidden', 'true');
+        var label = document.createElement('span');
+        label.className = 'masonry-item-deleted-label';
+        label.textContent = '已删除';
+        cover.appendChild(label);
+        item.appendChild(cover);
+    }
+
+    function markImageDeleted(id) {
+        var deleteIdx = findImageIndexById(id);
+        if (deleteIdx < 0) return;
+        images[deleteIdx].deleted = true;
+
+        if (currentViewerId === id) {
+            closeViewer();
+        }
+
+        var item = document.querySelector('[data-id="' + id + '"]');
+        if (item) {
+            item.classList.add('is-deleted');
+            var actions = item.querySelector('.masonry-item-actions');
+            if (actions) {
+                actions.classList.remove('visible');
+                actions.style.transform = '';
+                actions.style.display = 'none';
+            }
+            applyDeletedOverlay(item);
+        }
+
+        browseCount.textContent = getActiveImageCount() + ' 张';
+    }
+
     function createItem(index) {
         var img = images[index];
         var item = document.createElement('div');
@@ -456,6 +507,26 @@
         item.dataset.id = img.id;
         item.dataset.filename = img.filename;
         item.style.top = getItemTop(index) + 'px';
+
+        // 已删除的条目：保留会话内 tombstone，高度/位置不变，仅展示遮罩
+        if (img.deleted) {
+            var keptHeight = itemHeights[index] || ESTIMATED_HEIGHT;
+            itemHeights[index] = keptHeight;
+            item.style.height = keptHeight + 'px';
+            item.classList.add('is-deleted');
+
+            var placeholder = document.createElement('div');
+            placeholder.className = 'masonry-item-placeholder';
+            item.appendChild(placeholder);
+
+            var deletedInfo = document.createElement('div');
+            deletedInfo.className = 'masonry-item-info';
+            deletedInfo.textContent = formatInfoText(img);
+            item.appendChild(deletedInfo);
+
+            applyDeletedOverlay(item);
+            return item;
+        }
 
         // 初始高度用估算值，加载缩略图后按原图比例更新
         itemHeights[index] = ESTIMATED_HEIGHT;
@@ -486,6 +557,7 @@
         deleteBtn.innerHTML = '&#128465;';
         deleteBtn.addEventListener('click', function (e) {
             e.stopPropagation();
+            if (images[index] && images[index].deleted) return;
             openDeleteModal(img.id, img.filename);
             actions.classList.remove('visible');
         });
@@ -500,27 +572,38 @@
 
         var lastTap = 0;
         imgEl.addEventListener('click', function (e) {
+            if (images[index] && images[index].deleted) return;
             var now = Date.now();
             if (now - lastTap < 300) { e.preventDefault(); openViewer(img.id); }
             lastTap = now;
         });
 
-        setupSwipe(item, actions);
+        setupSwipe(item, actions, index);
         return item;
     }
 
     // ============================
     // 左划删除
     // ============================
-    function setupSwipe(item, actions) {
+    function setupSwipe(item, actions, index) {
         var startX = 0, currentX = 0, isSwiping = false, threshold = 60;
-        item.addEventListener('touchstart', function (e) { startX = e.touches[0].clientX; currentX = 0; isSwiping = true; }, { passive: true });
+        item.addEventListener('touchstart', function (e) {
+            if (images[index] && images[index].deleted) return;
+            startX = e.touches[0].clientX; currentX = 0; isSwiping = true;
+        }, { passive: true });
         item.addEventListener('touchmove', function (e) {
-            if (!isSwiping) return;
+            if (!isSwiping || (images[index] && images[index].deleted)) return;
             var diff = startX - e.touches[0].clientX;
             if (diff > 0) { currentX = Math.min(diff, 80); actions.style.transform = 'translateX(' + (80 - currentX) + 'px)'; }
         }, { passive: true });
         item.addEventListener('touchend', function () {
+            if (images[index] && images[index].deleted) {
+                isSwiping = false;
+                currentX = 0;
+                actions.classList.remove('visible');
+                actions.style.transform = '';
+                return;
+            }
             isSwiping = false;
             if (currentX > threshold) { actions.classList.add('visible'); actions.style.transform = ''; }
             else { actions.classList.remove('visible'); actions.style.transform = ''; }
@@ -530,9 +613,18 @@
     }
 
     // ============================
-    // 删除图片
+    // 删除图片（前端 soft-delete：保留槽位，避免瀑布流重排）
     // ============================
-    function openDeleteModal(id, filename) { pendingDeleteId = id; deleteFilename.textContent = filename; deleteModal.style.display = 'flex'; }
+    function openDeleteModal(id, filename) {
+        var idx = findImageIndexById(id);
+        if (idx >= 0 && images[idx].deleted) {
+            showToast('该图片已删除');
+            return;
+        }
+        pendingDeleteId = id;
+        deleteFilename.textContent = filename;
+        deleteModal.style.display = 'flex';
+    }
     function closeDeleteModal() { pendingDeleteId = null; deleteModal.style.display = 'none'; }
 
     function confirmDelete() {
@@ -542,35 +634,8 @@
         api('DELETE', '/api/images/' + id)
             .then(function () {
                 showToast('已删除');
-                // 从数据中移除
-                var deleteIdx = -1;
-                for (var i = 0; i < images.length; i++) {
-                    if (images[i].id === id) { deleteIdx = i; break; }
-                }
-                if (deleteIdx >= 0) {
-                    images.splice(deleteIdx, 1);
-                    itemHeights.splice(deleteIdx, 1);
-                    invalidateCache();
-                }
-
-                // 移除DOM
-                var item = document.querySelector('[data-id="' + id + '"]');
-                if (item) {
-                    var img = item.querySelector('img');
-                    if (img) lazyObserver.unobserve(img);
-                    item.style.transition = 'opacity 0.3s ease';
-                    item.style.opacity = '0';
-                    setTimeout(function () { item.remove(); }, 300);
-                }
-                visibleItems.delete(deleteIdx);
-
-                browseCount.textContent = images.length + ' 张';
-                masonryEl.style.height = getTotalHeight() + 'px';
-
-                // 重新渲染可见区域（位置已变化）
-                masonryEl.innerHTML = '';
-                visibleItems.clear();
-                renderVisibleItems();
+                // 后端已硬删除；前端保留 tombstone，布局高度/位置不变
+                markImageDeleted(id);
             })
             .catch(function (e) { showToast('删除失败: ' + e.message); });
     }
@@ -723,6 +788,11 @@
             showToast('无法获取当前图片 ID');
             return;
         }
+        var viewerIdx = findImageIndexById(currentViewerId);
+        if (viewerIdx >= 0 && images[viewerIdx].deleted) {
+            showToast('该图片已删除');
+            return;
+        }
         if (groupState.active) {
             closeGroupPanel();
             return;
@@ -773,6 +843,11 @@
     }
 
     function openViewer(imageId) {
+        var idx = findImageIndexById(imageId);
+        if (idx >= 0 && images[idx].deleted) {
+            showToast('该图片已删除');
+            return;
+        }
         resetGroupState();
         isZoomedToMax = false;
         setViewerImage(imageId);
