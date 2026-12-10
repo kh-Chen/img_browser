@@ -5,7 +5,7 @@ import logging
 import os
 import sys
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from server.config import load_config
 from server.services.groups import find_group_members
@@ -16,6 +16,97 @@ from server.utils.path import is_subpath
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+DEFAULT_PAGE_LIMIT = 100
+MAX_PAGE_LIMIT = 500
+
+
+def _clamp_pagination(offset: int | None, limit: int | None) -> tuple[int, int]:
+    """规范化 offset/limit，限制单页大小。"""
+    off = max(0, int(offset or 0))
+    lim = DEFAULT_PAGE_LIMIT if limit is None else int(limit)
+    lim = max(1, min(lim, MAX_PAGE_LIMIT))
+    return off, lim
+
+
+def _clear_image_cache(request: Request) -> None:
+    request.app.state.image_cache = None
+
+
+def _build_image_list(directory: str, random_mode: bool, seed: str = "") -> list[dict]:
+    images = scan_images(directory)
+    if random_mode:
+        return shuffle_with_seed(images, seed)
+    return sort_images_by_filename(images)
+
+
+def _store_image_cache(
+    request: Request,
+    directory: str,
+    random_mode: bool,
+    seed: str,
+    images: list[dict],
+) -> None:
+    request.app.state.image_cache = {
+        "directory": directory,
+        "random_mode": random_mode,
+        "seed": seed or "",
+        "images": images,
+    }
+
+
+def _get_cached_images(request: Request, directory: str, random_mode: bool, seed: str) -> list[dict] | None:
+    cache = getattr(request.app.state, "image_cache", None)
+    if not cache:
+        return None
+    if cache.get("directory") != directory:
+        return None
+    if cache.get("random_mode") != random_mode:
+        return None
+    # 随机模式下仅当请求显式带了不同 seed 时才视为缓存失效
+    if random_mode and seed and seed != cache.get("seed", ""):
+        return None
+    return cache.get("images")
+
+
+def _ensure_image_list(request: Request, directory: str, random_mode: bool, seed: str = "") -> list[dict]:
+    cached = _get_cached_images(request, directory, random_mode, seed)
+    if cached is not None:
+        return cached
+    images = _build_image_list(directory, random_mode, seed)
+    _store_image_cache(request, directory, random_mode, seed, images)
+    return images
+
+
+def _remove_from_image_cache(request: Request, image_id: str) -> None:
+    """删除成功后从缓存列表移除该项；无缓存则忽略。"""
+    cache = getattr(request.app.state, "image_cache", None)
+    if not cache or not cache.get("images"):
+        return
+    before = len(cache["images"])
+    cache["images"] = [img for img in cache["images"] if img.get("id") != image_id]
+    if len(cache["images"]) != before:
+        logger.info("image cache updated after delete: id=%s remaining=%d", image_id, len(cache["images"]))
+
+
+def _paginated_payload(
+    directory: str,
+    images: list[dict],
+    offset: int,
+    limit: int,
+    random_mode: bool,
+) -> dict:
+    total = len(images)
+    page = images[offset : offset + limit]
+    return {
+        "directory": directory,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(page) < total,
+        "images": page,
+        "random": random_mode,
+    }
 
 
 @router.get("/api/roots")
@@ -70,7 +161,7 @@ async def list_dirs(path: str = ""):
 
 @router.post("/api/select")
 async def select_directory(request: Request):
-    """选择要浏览的目录"""
+    """选择要浏览的目录：扫描一次并写入缓存，仅返回请求的分页切片。"""
     body = await request.json()
     directory = body.get("path", "")
 
@@ -87,26 +178,36 @@ async def select_directory(request: Request):
         raise HTTPException(status_code=404, detail="目录不存在")
 
     random_mode = body.get("random", True)
+    seed = body.get("seed", "") or ""
+    offset, limit = _clamp_pagination(body.get("offset"), body.get("limit"))
+
+    # 重新选择目录：失效旧缓存并重建
     request.app.state.base_dir = directory
     request.app.state.random_mode = random_mode
-    images = scan_images(directory)
-    result = shuffle_with_seed(images) if random_mode else sort_images_by_filename(images)
+    _clear_image_cache(request)
+    images = _ensure_image_list(request, directory, random_mode, seed)
 
-    return {"directory": directory, "total": len(result), "images": result, "random": random_mode}
+    return _paginated_payload(directory, images, offset, limit, random_mode)
 
 
 @router.get("/api/images")
-async def get_images(request: Request, seed: str = "", random: bool | None = None):
-    """获取当前目录的图片列表"""
+async def get_images(
+    request: Request,
+    seed: str = "",
+    random: bool | None = None,
+    offset: int = Query(0, ge=0),
+    limit: int | None = Query(None, ge=1, le=MAX_PAGE_LIMIT),
+):
+    """获取当前目录的图片列表（分页；优先读 app.state 扫描缓存）。"""
     base_dir = request.app.state.base_dir
     if not base_dir:
         raise HTTPException(status_code=400, detail="尚未选择目录")
 
     random_mode = random if random is not None else getattr(request.app.state, "random_mode", True)
-    images = scan_images(base_dir)
-    result = shuffle_with_seed(images, seed) if random_mode else sort_images_by_filename(images)
+    off, lim = _clamp_pagination(offset, limit)
+    images = _ensure_image_list(request, base_dir, random_mode, seed or "")
 
-    return {"directory": base_dir, "total": len(result), "images": result, "random": random_mode}
+    return _paginated_payload(base_dir, images, off, lim, random_mode)
 
 
 @router.get("/api/images/{image_id}/group")
@@ -159,6 +260,8 @@ async def delete_image(image_id: str, request: Request):
 
     try:
         os.remove(real_path)
+        # 删除后使缓存条目失效（从列表移除），避免后续分页仍返回已删文件
+        _remove_from_image_cache(request, image_id)
         return {"success": True, "message": "删除成功"}
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")

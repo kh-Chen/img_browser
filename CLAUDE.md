@@ -33,7 +33,7 @@ pytest tests/test_xxx.py -k "test_name"
 **配置**: `server/config.py` — 从项目根目录 `config.toml` 加载，Python <3.11 回退到 `tomli`。每次调用 `load_config()` 重新读取（无缓存）。
 
 **路由** (`server/routes/`):
-- `images.py` — `/api/roots`, `/api/dirs`, `/api/select`, `/api/images`, `/api/images/{id}/group`, `DELETE /api/images/{id}`
+- `images.py` — `/api/roots`, `/api/dirs`, `/api/select`, `/api/images`（`offset`/`limit` 分页）, `/api/images/{id}/group`, `DELETE /api/images/{id}`；扫描结果缓存在 `app.state.image_cache`
 - `thumbnail.py` — `/api/thumbnail/{id}`（瀑布流，响应头元数据）, `/api/filmstrip/{id}`（胶片条 128px）
 - `original.py` — `/api/original/{id}` 原图
 
@@ -48,13 +48,13 @@ pytest tests/test_xxx.py -k "test_name"
 - `image_path.py` — `resolve_image_path()` 解析 ID 并校验
 - `mime.py` — 扩展名 → MIME
 
-**状态管理**: 当前选中目录存于 `app.state.base_dir`（内存，重启丢失，无持久化）。
+**状态管理**: 当前选中目录存于 `app.state.base_dir`（内存，重启丢失，无持久化）。图片列表扫描结果缓存在 `app.state.image_cache`；`/api/select` 重建缓存，`DELETE` 从缓存移除对应项，分页接口直接切片。
 
 ### 前端 (`static/`)
 
 纯 vanilla JS（IIFE，`'use strict'`），无框架无构建。
 
-- `js/app.js` — 虚拟列表；懒加载缩略图并动态调高；左划删除；双击原图查看器（双指缩放）；同组胶片条与左右滑动翻页
+- `js/app.js` — 虚拟列表（按 `total` 占位，滚动时按页拉取 `offset/limit`）；懒加载缩略图并动态调高；左划删除；双击原图查看器（双指缩放）；同组胶片条与左右滑动翻页
 - `css/style.css` — CSS 变量暗色主题，单列布局 `max-width: 800px`
 - `index.html` — 单页，screen 切换（welcome → browse），modal 弹窗
 

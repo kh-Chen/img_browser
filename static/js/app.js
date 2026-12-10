@@ -11,6 +11,7 @@
     var BUFFER_ITEMS = 10;
     var ESTIMATED_HEIGHT = 300;
     var ITEM_GAP = 2;
+    var PAGE_SIZE = 100;
 
     var $ = function (sel) { return document.querySelector(sel); };
     var welcomeScreen = $('#welcome-screen');
@@ -42,7 +43,10 @@
     var modeToggleLabels = document.querySelectorAll('.mode-toggle-label');
 
     var currentDirPath = '';
-    var images = [];
+    var images = [];           // 稀疏数组：长度 = total，未加载槽位为 null
+    var listTotal = 0;         // 服务端声明的总张数（分页 total）
+    var deletedCount = 0;      // 本会话内软删除计数
+    var pageFetches = new Map(); // pageOffset -> Promise
     var pendingDeleteId = null;
     var visibleItems = new Map(); // idx -> imageId
 
@@ -398,22 +402,85 @@
     function closeDirModal() { dirModal.style.display = 'none'; }
 
     // ============================
-    // 虚拟列表
+    // 虚拟列表 + 分页加载
     // ============================
+    function applyPage(offset, pageImages) {
+        if (!pageImages || !pageImages.length) return;
+        for (var i = 0; i < pageImages.length; i++) {
+            var idx = offset + i;
+            if (idx >= images.length) break;
+            // 保留本会话软删除标记
+            if (images[idx] && images[idx].deleted) {
+                pageImages[i].deleted = true;
+            }
+            images[idx] = pageImages[i];
+        }
+    }
+
+    function fetchImagePage(offset) {
+        var pageOffset = Math.floor(offset / PAGE_SIZE) * PAGE_SIZE;
+        if (pageFetches.has(pageOffset)) return pageFetches.get(pageOffset);
+
+        var url = '/api/images?offset=' + pageOffset + '&limit=' + PAGE_SIZE +
+            '&random=' + (isRandomMode() ? 'true' : 'false');
+        var promise = api('GET', url)
+            .then(function (data) {
+                // 本会话以 select 时的 total 为虚拟列表长度；删除用本地 tombstone，不随服务端 total 收缩
+                applyPage(data.offset, data.images);
+                return data;
+            })
+            .catch(function (e) {
+                showToast('加载分页失败: ' + e.message);
+                throw e;
+            })
+            .finally(function () {
+                pageFetches.delete(pageOffset);
+            });
+
+        pageFetches.set(pageOffset, promise);
+        return promise;
+    }
+
+    function ensurePagesLoaded(startIdx, endIdx) {
+        var pending = [];
+        var seen = {};
+        for (var i = startIdx; i < endIdx; i++) {
+            if (images[i]) continue;
+            var pageOffset = Math.floor(i / PAGE_SIZE) * PAGE_SIZE;
+            if (seen[pageOffset]) continue;
+            seen[pageOffset] = true;
+            pending.push(fetchImagePage(pageOffset));
+        }
+        if (pending.length === 0) return Promise.resolve();
+        return Promise.all(pending);
+    }
+
+    function resetListState(total, firstOffset, firstPage) {
+        listTotal = total || 0;
+        deletedCount = 0;
+        pageFetches.clear();
+        images = new Array(listTotal);
+        for (var i = 0; i < listTotal; i++) images[i] = null;
+        applyPage(firstOffset || 0, firstPage || []);
+        itemHeights = new Array(listTotal);
+        invalidateCache();
+    }
+
     function selectDirectory(path) {
         loadingIndicator.style.display = 'flex';
         switchScreen(browseScreen);
         masonryScroll.scrollTop = 0;
-        api('POST', '/api/select', { path: path, random: isRandomMode() })
+        api('POST', '/api/select', {
+            path: path,
+            random: isRandomMode(),
+            offset: 0,
+            limit: PAGE_SIZE
+        })
             .then(function (data) {
                 addToHistory(data.directory);
-                images = data.images;
+                resetListState(data.total, data.offset, data.images);
                 browseTitle.textContent = data.directory.split(/[/\\]/).pop() || data.directory;
-                browseCount.textContent = images.length + ' 张';
-
-                // 初始化高度缓存（统一用估算高度，加载缩略图后按原图比例更新）
-                itemHeights = new Array(images.length);
-                invalidateCache();
+                browseCount.textContent = getActiveImageCount() + ' 张';
 
                 // 清空并重新渲染（先释放可见条目的 blob URL / 观察器）
                 visibleItems.forEach(function (_, idx) {
@@ -448,40 +515,46 @@
         var startIdx = Math.max(0, findStartIndex(scrollTop) - BUFFER_ITEMS);
         var endIdx = Math.min(images.length, findStartIndex(scrollTop + viewportH) + BUFFER_ITEMS + 1);
 
-        // 移除离开可见范围的条目
-        var toRemove = [];
-        visibleItems.forEach(function (id, idx) {
-            if (idx < startIdx || idx >= endIdx) toRemove.push(idx);
-        });
-        toRemove.forEach(function (idx) {
-            teardownItemElement(document.getElementById('item-' + idx));
-            visibleItems.delete(idx);
-        });
+        // 先确保可见范围对应分页已加载，再渲染 DOM
+        ensurePagesLoaded(startIdx, endIdx).then(function () {
+            // 滚动可能已移动：用当前滚动位置重算范围
+            scrollTop = masonryScroll.scrollTop;
+            viewportH = masonryScroll.clientHeight;
+            startIdx = Math.max(0, findStartIndex(scrollTop) - BUFFER_ITEMS);
+            endIdx = Math.min(images.length, findStartIndex(scrollTop + viewportH) + BUFFER_ITEMS + 1);
 
-        // 添加进入可见范围的条目
-        var fragment = document.createDocumentFragment();
-        for (var i = startIdx; i < endIdx; i++) {
-            if (!visibleItems.has(i)) {
-                fragment.appendChild(createItem(i));
-                visibleItems.set(i, images[i].id);
+            // 移除离开可见范围的条目
+            var toRemove = [];
+            visibleItems.forEach(function (id, idx) {
+                if (idx < startIdx || idx >= endIdx) toRemove.push(idx);
+            });
+            toRemove.forEach(function (idx) {
+                teardownItemElement(document.getElementById('item-' + idx));
+                visibleItems.delete(idx);
+            });
+
+            // 添加进入可见范围且已加载的条目
+            var fragment = document.createDocumentFragment();
+            for (var i = startIdx; i < endIdx; i++) {
+                if (!images[i]) continue;
+                if (!visibleItems.has(i)) {
+                    fragment.appendChild(createItem(i));
+                    visibleItems.set(i, images[i].id);
+                }
             }
-        }
-        if (fragment.childNodes.length > 0) {
-            masonryEl.appendChild(fragment);
-        }
+            if (fragment.childNodes.length > 0) {
+                masonryEl.appendChild(fragment);
+            }
+        });
     }
 
     function getActiveImageCount() {
-        var n = 0;
-        for (var i = 0; i < images.length; i++) {
-            if (!images[i].deleted) n++;
-        }
-        return n;
+        return Math.max(0, listTotal - deletedCount);
     }
 
     function findImageIndexById(id) {
         for (var i = 0; i < images.length; i++) {
-            if (images[i].id === id) return i;
+            if (images[i] && images[i].id === id) return i;
         }
         return -1;
     }
@@ -501,7 +574,9 @@
     function markImageDeleted(id) {
         var deleteIdx = findImageIndexById(id);
         if (deleteIdx < 0) return;
+        if (images[deleteIdx].deleted) return;
         images[deleteIdx].deleted = true;
+        deletedCount += 1;
 
         if (currentViewerId === id) {
             closeViewer();
