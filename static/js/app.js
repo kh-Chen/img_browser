@@ -115,6 +115,25 @@
     // ============================
     // IntersectionObserver 懒加载（fetch 请求以读取响应头中的元数据）
     // ============================
+    function revokeImgObjectUrl(img) {
+        if (!img) return;
+        var src = img.getAttribute('src') || '';
+        if (src.indexOf('blob:') === 0) {
+            URL.revokeObjectURL(src);
+            img.removeAttribute('src');
+        }
+    }
+
+    function teardownItemElement(el) {
+        if (!el) return;
+        var img = el.querySelector('img');
+        if (img) {
+            lazyObserver.unobserve(img);
+            revokeImgObjectUrl(img);
+        }
+        el.remove();
+    }
+
     var lazyObserver = new IntersectionObserver(function (entries) {
         entries.forEach(function (entry) {
             if (entry.isIntersecting) {
@@ -137,12 +156,19 @@
                                 updateItemHeight(index, Math.round(realH));
                             }
                             if (s > 0) images[index].size = s;
-                            var infoEl = imgEl.parentElement.querySelector('.masonry-item-info');
+                            var infoEl = imgEl.parentElement && imgEl.parentElement.querySelector('.masonry-item-info');
                             if (infoEl) infoEl.textContent = formatInfoText(images[index]);
                             return res.blob();
                         })
                         .then(function (blob) {
-                            imgEl.src = URL.createObjectURL(blob);
+                            var objectUrl = URL.createObjectURL(blob);
+                            // 条目已滚出/销毁时立即释放，避免异步回调泄漏
+                            if (!imgEl.isConnected) {
+                                URL.revokeObjectURL(objectUrl);
+                                return;
+                            }
+                            revokeImgObjectUrl(imgEl);
+                            imgEl.src = objectUrl;
                         })
                         .catch(function () {
                             imgEl.classList.add('loaded');
@@ -389,7 +415,10 @@
                 itemHeights = new Array(images.length);
                 invalidateCache();
 
-                // 清空并重新渲染
+                // 清空并重新渲染（先释放可见条目的 blob URL / 观察器）
+                visibleItems.forEach(function (_, idx) {
+                    teardownItemElement(document.getElementById('item-' + idx));
+                });
                 masonryEl.innerHTML = '';
                 visibleItems.clear();
                 masonryEl.style.height = getTotalHeight() + 'px';
@@ -425,13 +454,7 @@
             if (idx < startIdx || idx >= endIdx) toRemove.push(idx);
         });
         toRemove.forEach(function (idx) {
-            var el = document.getElementById('item-' + idx);
-            if (el) {
-                // 取消懒加载观察
-                var img = el.querySelector('img');
-                if (img) lazyObserver.unobserve(img);
-                el.remove();
-            }
+            teardownItemElement(document.getElementById('item-' + idx));
             visibleItems.delete(idx);
         });
 
@@ -583,8 +606,20 @@
     }
 
     // ============================
-    // 左划删除
+    // 左划删除（document 上仅挂一次委托监听，避免每条目泄漏）
     // ============================
+    document.addEventListener('touchstart', function (e) {
+        var openActions = document.querySelectorAll('.masonry-item-actions.visible');
+        for (var i = 0; i < openActions.length; i++) {
+            var actions = openActions[i];
+            var item = actions.closest('.masonry-item');
+            if (item && !item.contains(e.target)) {
+                actions.classList.remove('visible');
+                actions.style.transform = '';
+            }
+        }
+    }, { passive: true });
+
     function setupSwipe(item, actions, index) {
         var startX = 0, currentX = 0, isSwiping = false, threshold = 60;
         item.addEventListener('touchstart', function (e) {
@@ -609,7 +644,6 @@
             else { actions.classList.remove('visible'); actions.style.transform = ''; }
             currentX = 0;
         });
-        document.addEventListener('touchstart', function (e) { if (!item.contains(e.target)) actions.classList.remove('visible'); }, { passive: true });
     }
 
     // ============================
