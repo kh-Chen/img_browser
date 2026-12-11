@@ -8,6 +8,7 @@ import re
 import sys
 
 from server.config import load_config
+from server.utils.mime import allowed_scan_extensions
 
 # Unix 系统敏感目录（绝对路径）
 _UNIX_BLOCKED_DIRS = {
@@ -73,7 +74,7 @@ def _is_blocked_dir(path: str) -> bool:
 def scan_images(directory: str) -> list[dict]:
     """扫描目录下的所有图片文件"""
     config = load_config()
-    extensions = set(ext.lower() for ext in config["scan"]["extensions"])
+    extensions = allowed_scan_extensions(config["scan"]["extensions"])
     images = []
 
     if not os.path.isdir(directory):

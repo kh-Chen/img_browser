@@ -76,7 +76,7 @@ location /imgbrowser/ {
 | GET | `/api/images?offset=&limit=&seed=&random=` | 分页读取当前目录图片（默认 `limit=100`，最大 500）；优先命中 `app.state` 扫描缓存 |
 | GET | `/api/images/{id}/group` | 同目录同前缀图片组 |
 | DELETE | `/api/images/{id}` | 删除图片 |
-| GET | `/api/thumbnail/{id}` | 瀑布流缩略图（WebP）；响应头 `X-Image-Width/Height/Size` |
+| GET | `/api/thumbnail/{id}?w=` | 瀑布流缩略图；`w` 为展示宽度（设备像素），实际尺寸为 `min(thumbnail_size, w)`。原图已不超过目标尺寸时返回原文件。响应头 `X-Image-Width/Height/Size` |
 | GET | `/api/filmstrip/{id}` | 胶片条缩略图（128px 边长） |
 | GET | `/api/original/{id}` | 原图 |
 
@@ -117,7 +117,7 @@ imgbrowser/
 2. **扫描深度上限**：选中目录为第 1 层，最多扫描 3 层（含自身；更深子目录中的图片不收录）
 3. **缩略图不落盘**：每次请求内存生成，无磁盘缓存目录
 4. **状态在内存**：当前目录保存在 `app.state.base_dir`，进程重启后需重新选择
-5. **扫描缓存 + 分页**：`POST /api/select` 扫描一次写入 `app.state.image_cache`；后续 `GET /api/images` 按 `offset/limit` 切片，不再反复 `os.walk`。删除会从缓存移除该项，重新选择目录会清空并重建缓存
+5. **扫描缓存 + 分页**：`POST /api/select` 扫描一次写入 `app.state.image_cache`；后续 `GET /api/images` 按 `offset/limit` 切片，不再反复 `os.walk`。删除会在缓存中留下墓碑，列表长度与下标保持不变，重新选择目录会清空并重建缓存
 6. **系统目录屏蔽**：扫描与目录列表会跳过 Windows / Unix 常见系统目录
 
 ## 依赖

@@ -3,7 +3,9 @@ import os
 
 from fastapi import HTTPException
 
+from server.config import load_config
 from server.services.scanner import decode_path
+from server.utils.mime import allowed_scan_extensions, is_allowed_image_path
 from server.utils.path import is_subpath
 
 
@@ -21,6 +23,11 @@ def resolve_image_path(base_dir: str | None, image_id: str) -> str:
 
     if not is_subpath(full_path, base_dir):
         raise HTTPException(status_code=403, detail="路径不在允许范围内")
+
+    config = load_config()
+    allowed = allowed_scan_extensions(config.get("scan", {}).get("extensions", []))
+    if not is_allowed_image_path(rel_path, allowed):
+        raise HTTPException(status_code=404, detail="文件不存在")
 
     if not os.path.isfile(full_path):
         raise HTTPException(status_code=404, detail="文件不存在")

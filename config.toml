@@ -16,12 +16,13 @@ path_prefix = "/images"
 # 留空表示不限制，用户可以选择服务器上的任意目录
 allowed_root = "/mnt/f/images"
 
-# 缩略图尺寸（最长边像素）
+# 缩略图尺寸（最长边像素上限）。瀑布流实际边长还会按客户端展示宽度钳制：
+# min(thumbnail_size, 请求宽度)。未传宽度时按布局 max-width 800 CSS 像素的 2x 估算。
 thumbnail_size = 1080
 
 # 查看器预览尺寸（最长边像素；分组滑动等用 WebP，比原图快）
 viewer_size = 1920
 
 [scan]
-# 支持的图片扩展名
-extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".svg"]
+# 支持的图片扩展名（仅常见栅格图；svg/gif/bmp/tiff 等不会被扫描或读取）
+extensions = [".jpg", ".jpeg", ".png", ".webp"]

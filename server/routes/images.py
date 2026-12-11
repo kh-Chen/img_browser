@@ -78,15 +78,23 @@ def _ensure_image_list(request: Request, directory: str, random_mode: bool, seed
     return images
 
 
-def _remove_from_image_cache(request: Request, image_id: str) -> None:
-    """删除成功后从缓存列表移除该项；无缓存则忽略。"""
+def _mark_deleted_in_image_cache(request: Request, image_id: str) -> None:
+    """删除成功后在缓存中保留墓碑，不收缩列表，后续分页下标保持稳定。"""
     cache = getattr(request.app.state, "image_cache", None)
     if not cache or not cache.get("images"):
         return
-    before = len(cache["images"])
-    cache["images"] = [img for img in cache["images"] if img.get("id") != image_id]
-    if len(cache["images"]) != before:
-        logger.info("image cache updated after delete: id=%s remaining=%d", image_id, len(cache["images"]))
+    marked = 0
+    for img in cache["images"]:
+        if img.get("id") == image_id and not img.get("deleted"):
+            img["deleted"] = True
+            marked += 1
+    if marked:
+        logger.info(
+            "image cache tombstone after delete: id=%s marked=%d total=%d",
+            image_id,
+            marked,
+            len(cache["images"]),
+        )
 
 
 def _paginated_payload(
@@ -97,7 +105,11 @@ def _paginated_payload(
     random_mode: bool,
 ) -> dict:
     total = len(images)
-    page = images[offset : offset + limit]
+    page = []
+    for img in images[offset : offset + limit]:
+        item = dict(img)
+        item["deleted"] = bool(img.get("deleted"))
+        page.append(item)
     return {
         "directory": directory,
         "total": total,
@@ -260,8 +272,8 @@ async def delete_image(image_id: str, request: Request):
 
     try:
         os.remove(real_path)
-        # 删除后使缓存条目失效（从列表移除），避免后续分页仍返回已删文件
-        _remove_from_image_cache(request, image_id)
+        # 保留墓碑槽位，避免后续分页因下标前移而错位
+        _mark_deleted_in_image_cache(request, image_id)
         return {"success": True, "message": "删除成功"}
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")

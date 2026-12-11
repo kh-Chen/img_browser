@@ -5,7 +5,7 @@
 import asyncio
 import os
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
 from server.services.thumbnail import (
@@ -22,6 +22,9 @@ router = APIRouter()
 _PILLOW_CONCURRENCY = max(1, (os.cpu_count() or 1))
 _pillow_sem = asyncio.Semaphore(_PILLOW_CONCURRENCY)
 
+# 客户端展示宽度上限，避免异常大的请求值
+_MAX_REQUESTED_WIDTH = 8192
+
 
 async def _run_pillow(fn, *args):
     """在线程池中运行 Pillow 同步函数，并用信号量限制并发。"""
@@ -29,13 +32,33 @@ async def _run_pillow(fn, *args):
         return await asyncio.to_thread(fn, *args)
 
 
-@router.get("/api/thumbnail/{image_id}")
-async def serve_thumbnail(image_id: str, request: Request):
-    """瀑布流缩略图，响应头附带原图元数据"""
-    full_path = resolve_image_path(request.app.state.base_dir, image_id)
+def _requested_display_width(w: int | None, header_value: str | None) -> int | None:
+    """优先使用查询参数 w，其次 X-Display-Width。非法值视为未提供。"""
+    raw = w
+    if raw is None and header_value:
+        try:
+            raw = int(header_value)
+        except (TypeError, ValueError):
+            raw = None
+    if raw is None:
+        return None
+    if raw <= 0:
+        return None
+    return min(int(raw), _MAX_REQUESTED_WIDTH)
 
-    thumb_bytes, width, height, file_size = await _run_pillow(
-        generate_thumbnail, full_path
+
+@router.get("/api/thumbnail/{image_id}")
+async def serve_thumbnail(
+    image_id: str,
+    request: Request,
+    w: int | None = Query(None, ge=1, le=_MAX_REQUESTED_WIDTH),
+):
+    """瀑布流缩略图，响应头附带原图元数据。w 为展示宽度（设备像素）。"""
+    full_path = resolve_image_path(request.app.state.base_dir, image_id)
+    requested = _requested_display_width(w, request.headers.get("x-display-width"))
+
+    thumb_bytes, width, height, file_size, media_type = await _run_pillow(
+        generate_thumbnail, full_path, requested
     )
 
     headers = {
@@ -47,7 +70,7 @@ async def serve_thumbnail(image_id: str, request: Request):
     if thumb_bytes:
         return Response(
             content=thumb_bytes,
-            media_type="image/webp",
+            media_type=media_type or "image/webp",
             headers=headers,
         )
 
@@ -67,11 +90,11 @@ async def serve_viewer(image_id: str, request: Request):
     """查看器预览图（WebP，最长边由 config viewer_size 控制）"""
     full_path = resolve_image_path(request.app.state.base_dir, image_id)
 
-    thumb_bytes = await _run_pillow(generate_viewer_thumbnail, full_path)
+    thumb_bytes, media_type = await _run_pillow(generate_viewer_thumbnail, full_path)
     if thumb_bytes:
         return Response(
             content=thumb_bytes,
-            media_type="image/webp",
+            media_type=media_type or "image/webp",
             headers={"Cache-Control": _VIEWER_CACHE},
         )
 
@@ -88,9 +111,9 @@ async def serve_filmstrip(image_id: str, request: Request):
     """胶片条专用缩略图（固定 128px，无元数据头）"""
     full_path = resolve_image_path(request.app.state.base_dir, image_id)
 
-    thumb_bytes = await _run_pillow(generate_filmstrip_thumbnail, full_path)
+    thumb_bytes, media_type = await _run_pillow(generate_filmstrip_thumbnail, full_path)
     if thumb_bytes:
-        return Response(content=thumb_bytes, media_type="image/webp")
+        return Response(content=thumb_bytes, media_type=media_type or "image/webp")
 
     with open(full_path, "rb") as f:
         return Response(content=f.read(), media_type=mime_for_path(full_path))

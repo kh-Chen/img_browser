@@ -7,6 +7,7 @@ import re
 
 from server.config import load_config
 from server.services.scanner import encode_path, natural_sort_key
+from server.utils.mime import allowed_scan_extensions
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def find_group_members(base_dir: str, rel_path: str) -> tuple[str, list[dict]]:
         return prefix, []
 
     config = load_config()
-    extensions = set(ext.lower() for ext in config["scan"]["extensions"])
+    extensions = allowed_scan_extensions(config["scan"]["extensions"])
 
     members = []
     try:

@@ -25,7 +25,7 @@ config = load_config()
 app = FastAPI(title="图片浏览器", docs_url=None, redoc_url=None)
 app.state.base_dir = None
 app.state.random_mode = True
-app.state.image_cache = None  # {directory, random_mode, seed, images}；删除/重选时失效
+app.state.image_cache = None  # {directory, random_mode, seed, images}；删除留墓碑，重选时重建
 
 
 @app.get("/")

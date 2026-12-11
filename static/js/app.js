@@ -223,6 +223,16 @@
         return parts.join(' · ');
     }
 
+    // 瀑布流展示宽度（设备像素），供服务端把缩略图钳到列宽
+    function waterfallDisplayWidthPx() {
+        var cssW = masonryEl.clientWidth - 2 * ITEM_GAP;
+        if (!(cssW > 0)) {
+            cssW = Math.min(window.innerWidth || 800, 800) - 2 * ITEM_GAP;
+        }
+        var dpr = window.devicePixelRatio || 1;
+        return Math.max(1, Math.round(cssW * dpr));
+    }
+
     function formatSize(bytes) {
         if (bytes < 1024) return bytes + 'B';
         if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + 'KB';
@@ -409,11 +419,14 @@
         for (var i = 0; i < pageImages.length; i++) {
             var idx = offset + i;
             if (idx >= images.length) break;
-            // 保留本会话软删除标记
-            if (images[idx] && images[idx].deleted) {
-                pageImages[i].deleted = true;
+            var incoming = pageImages[i];
+            var alreadyDeleted = !!(images[idx] && images[idx].deleted);
+            // 保留本会话软删除标记；服务端墓碑也视为已删除，槽位不下移
+            if (alreadyDeleted || incoming.deleted) {
+                incoming.deleted = true;
+                if (!alreadyDeleted) deletedCount += 1;
             }
-            images[idx] = pageImages[i];
+            images[idx] = incoming;
         }
     }
 
@@ -632,7 +645,8 @@
 
         var imgEl = document.createElement('img');
         // 懒加载：先不设src，通过 IntersectionObserver + fetch 触发
-        imgEl.dataset.lazySrc = API_BASE + '/api/thumbnail/' + img.id;
+        imgEl.dataset.lazySrc = API_BASE + '/api/thumbnail/' + img.id +
+            '?w=' + waterfallDisplayWidthPx();
         imgEl.dataset.index = index;
         imgEl.alt = img.filename;
         imgEl.addEventListener('load', function () {
