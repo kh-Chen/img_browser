@@ -335,6 +335,7 @@ body {
     transition: opacity 0.15s ease;
 }
 .viewer-image.viewer-ready { opacity: 1; }
+.viewer-image.viewer-error { opacity: 0.35; }
 
 .group-panel {
     flex-shrink: 0; max-height: min(32vh, 240px); min-height: 120px;

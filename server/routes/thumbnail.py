@@ -5,7 +5,7 @@
 import asyncio
 import os
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from server.services.thumbnail import (
@@ -32,6 +32,27 @@ async def _run_pillow(fn, *args):
         return await asyncio.to_thread(fn, *args)
 
 
+def _read_file_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+async def _fallback_original(full_path: str) -> bytes:
+    """生成失败时读取原文件。放到线程中执行，文件消失时返回 404。"""
+    try:
+        return await asyncio.to_thread(_read_file_bytes, full_path)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    except OSError:
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+
+async def _resolve(request: Request, image_id: str) -> str:
+    return await asyncio.to_thread(
+        resolve_image_path, request.app.state.base_dir, image_id
+    )
+
+
 def _requested_display_width(w: int | None, header_value: str | None) -> int | None:
     """优先使用查询参数 w，其次 X-Display-Width。非法值视为未提供。"""
     raw = w
@@ -54,7 +75,7 @@ async def serve_thumbnail(
     w: int | None = Query(None, ge=1, le=_MAX_REQUESTED_WIDTH),
 ):
     """瀑布流缩略图，响应头附带原图元数据。w 为展示宽度（设备像素）。"""
-    full_path = resolve_image_path(request.app.state.base_dir, image_id)
+    full_path = await _resolve(request, image_id)
     requested = _requested_display_width(w, request.headers.get("x-display-width"))
 
     thumb_bytes, width, height, file_size, media_type = await _run_pillow(
@@ -74,12 +95,11 @@ async def serve_thumbnail(
             headers=headers,
         )
 
-    with open(full_path, "rb") as f:
-        return Response(
-            content=f.read(),
-            media_type=mime_for_path(full_path),
-            headers=headers,
-        )
+    return Response(
+        content=await _fallback_original(full_path),
+        media_type=mime_for_path(full_path),
+        headers=headers,
+    )
 
 
 _VIEWER_CACHE = "private, max-age=86400"
@@ -88,7 +108,7 @@ _VIEWER_CACHE = "private, max-age=86400"
 @router.get("/api/viewer/{image_id}")
 async def serve_viewer(image_id: str, request: Request):
     """查看器预览图（WebP，最长边由 config viewer_size 控制）"""
-    full_path = resolve_image_path(request.app.state.base_dir, image_id)
+    full_path = await _resolve(request, image_id)
 
     thumb_bytes, media_type = await _run_pillow(generate_viewer_thumbnail, full_path)
     if thumb_bytes:
@@ -98,22 +118,23 @@ async def serve_viewer(image_id: str, request: Request):
             headers={"Cache-Control": _VIEWER_CACHE},
         )
 
-    with open(full_path, "rb") as f:
-        return Response(
-            content=f.read(),
-            media_type=mime_for_path(full_path),
-            headers={"Cache-Control": _VIEWER_CACHE},
-        )
+    return Response(
+        content=await _fallback_original(full_path),
+        media_type=mime_for_path(full_path),
+        headers={"Cache-Control": _VIEWER_CACHE},
+    )
 
 
 @router.get("/api/filmstrip/{image_id}")
 async def serve_filmstrip(image_id: str, request: Request):
     """胶片条专用缩略图（固定 128px，无元数据头）"""
-    full_path = resolve_image_path(request.app.state.base_dir, image_id)
+    full_path = await _resolve(request, image_id)
 
     thumb_bytes, media_type = await _run_pillow(generate_filmstrip_thumbnail, full_path)
     if thumb_bytes:
         return Response(content=thumb_bytes, media_type=media_type or "image/webp")
 
-    with open(full_path, "rb") as f:
-        return Response(content=f.read(), media_type=mime_for_path(full_path))
+    return Response(
+        content=await _fallback_original(full_path),
+        media_type=mime_for_path(full_path),
+    )

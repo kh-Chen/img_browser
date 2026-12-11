@@ -43,12 +43,15 @@
     var modeToggleLabels = document.querySelectorAll('.mode-toggle-label');
 
     var currentDirPath = '';
+    var currentBrowseDir = ''; // 当前浏览目录，用于区分跨目录的图片 URL
     var images = [];           // 稀疏数组：长度 = total，未加载槽位为 null
     var listTotal = 0;         // 服务端声明的总张数（分页 total）
     var deletedCount = 0;      // 本会话内软删除计数
     var pageFetches = new Map(); // pageOffset -> Promise
     var pendingDeleteId = null;
     var visibleItems = new Map(); // idx -> imageId
+    var listGeneration = 0;    // 每次选择目录递增，丢弃过期分页/缩略图回调
+    var renderSeq = 0;         // 虚拟列表渲染序号，只让最后一次结果落地
 
     // ============================
     // 动态高度追踪
@@ -147,27 +150,39 @@
                 if (url) {
                     delete imgEl.dataset.lazySrc;
                     lazyObserver.unobserve(imgEl);
+                    var gen = listGeneration;
+                    var imageId = imgEl.dataset.imageId || '';
                     fetch(url)
                         .then(function (res) {
+                            if (!res.ok) throw new Error('thumbnail ' + res.status);
+                            if (gen !== listGeneration) return null;
+                            var current = images[index];
+                            if (!current || (imageId && current.id !== imageId)) return null;
                             var w = parseInt(res.headers.get('X-Image-Width'), 10) || 0;
                             var h = parseInt(res.headers.get('X-Image-Height'), 10) || 0;
                             var s = parseInt(res.headers.get('X-Image-Size'), 10) || 0;
                             if (w > 0 && h > 0) {
-                                images[index].width = w;
-                                images[index].height = h;
+                                current.width = w;
+                                current.height = h;
                                 var containerWidth = masonryEl.clientWidth - 2 * ITEM_GAP;
                                 var realH = Math.max(100, containerWidth / (w / h));
                                 updateItemHeight(index, Math.round(realH));
                             }
-                            if (s > 0) images[index].size = s;
+                            if (s > 0) current.size = s;
                             var infoEl = imgEl.parentElement && imgEl.parentElement.querySelector('.masonry-item-info');
-                            if (infoEl) infoEl.textContent = formatInfoText(images[index]);
+                            if (infoEl && images[index]) infoEl.textContent = formatInfoText(images[index]);
                             return res.blob();
                         })
                         .then(function (blob) {
+                            if (!blob) return;
                             var objectUrl = URL.createObjectURL(blob);
-                            // 条目已滚出/销毁时立即释放，避免异步回调泄漏
-                            if (!imgEl.isConnected) {
+                            // 条目已滚出/销毁，或目录已切换时立即释放
+                            if (gen !== listGeneration || !imgEl.isConnected) {
+                                URL.revokeObjectURL(objectUrl);
+                                return;
+                            }
+                            var current = images[index];
+                            if (!current || (imageId && current.id !== imageId)) {
                                 URL.revokeObjectURL(objectUrl);
                                 return;
                             }
@@ -175,6 +190,7 @@
                             imgEl.src = objectUrl;
                         })
                         .catch(function () {
+                            if (gen !== listGeneration || !imgEl.isConnected) return;
                             imgEl.classList.add('loaded');
                             imgEl.style.display = 'none';
                         });
@@ -231,6 +247,12 @@
         }
         var dpr = window.devicePixelRatio || 1;
         return Math.max(1, Math.round(cssW * dpr));
+    }
+
+    // 把当前目录写入查询串，避免切换目录后复用上一目录的同名相对路径缓存
+    function withDirCacheKey(url) {
+        var sep = url.indexOf('?') >= 0 ? '&' : '?';
+        return url + sep + 'd=' + encodeURIComponent(currentBrowseDir || '');
     }
 
     function formatSize(bytes) {
@@ -434,20 +456,24 @@
         var pageOffset = Math.floor(offset / PAGE_SIZE) * PAGE_SIZE;
         if (pageFetches.has(pageOffset)) return pageFetches.get(pageOffset);
 
+        var gen = listGeneration;
         var url = '/api/images?offset=' + pageOffset + '&limit=' + PAGE_SIZE +
             '&random=' + (isRandomMode() ? 'true' : 'false');
         var promise = api('GET', url)
             .then(function (data) {
+                if (gen !== listGeneration) return data;
                 // 本会话以 select 时的 total 为虚拟列表长度；删除用本地 tombstone，不随服务端 total 收缩
                 applyPage(data.offset, data.images);
                 return data;
             })
             .catch(function (e) {
-                showToast('加载分页失败: ' + e.message);
+                if (gen === listGeneration) showToast('加载分页失败: ' + e.message);
                 throw e;
             })
             .finally(function () {
-                pageFetches.delete(pageOffset);
+                if (gen === listGeneration && pageFetches.get(pageOffset) === promise) {
+                    pageFetches.delete(pageOffset);
+                }
             });
 
         pageFetches.set(pageOffset, promise);
@@ -480,6 +506,9 @@
     }
 
     function selectDirectory(path) {
+        listGeneration += 1;
+        var gen = listGeneration;
+        pageFetches.clear();
         loadingIndicator.style.display = 'flex';
         switchScreen(browseScreen);
         masonryScroll.scrollTop = 0;
@@ -490,7 +519,9 @@
             limit: PAGE_SIZE
         })
             .then(function (data) {
+                if (gen !== listGeneration) return;
                 addToHistory(data.directory);
+                currentBrowseDir = data.directory || path || '';
                 resetListState(data.total, data.offset, data.images);
                 browseTitle.textContent = data.directory.split(/[/\\]/).pop() || data.directory;
                 browseCount.textContent = getActiveImageCount() + ' 张';
@@ -505,10 +536,14 @@
                 onScroll();
             })
             .catch(function (e) {
+                if (gen !== listGeneration) return;
                 showToast('加载图片失败: ' + e.message);
                 switchScreen(welcomeScreen);
             })
-            .finally(function () { loadingIndicator.style.display = 'none'; });
+            .finally(function () {
+                if (gen !== listGeneration) return;
+                loadingIndicator.style.display = 'none';
+            });
     }
 
     var scrollRafId = 0;
@@ -521,6 +556,8 @@
     }
 
     function renderVisibleItems() {
+        var seq = ++renderSeq;
+        var gen = listGeneration;
         var scrollTop = masonryScroll.scrollTop;
         var viewportH = masonryScroll.clientHeight;
 
@@ -530,6 +567,8 @@
 
         // 先确保可见范围对应分页已加载，再渲染 DOM
         ensurePagesLoaded(startIdx, endIdx).then(function () {
+            if (seq !== renderSeq || gen !== listGeneration) return;
+
             // 滚动可能已移动：用当前滚动位置重算范围
             scrollTop = masonryScroll.scrollTop;
             viewportH = masonryScroll.clientHeight;
@@ -550,14 +589,20 @@
             var fragment = document.createDocumentFragment();
             for (var i = startIdx; i < endIdx; i++) {
                 if (!images[i]) continue;
-                if (!visibleItems.has(i)) {
-                    fragment.appendChild(createItem(i));
+                if (visibleItems.has(i)) continue;
+                var existing = document.getElementById('item-' + i);
+                if (existing) {
                     visibleItems.set(i, images[i].id);
+                    continue;
                 }
+                fragment.appendChild(createItem(i));
+                visibleItems.set(i, images[i].id);
             }
             if (fragment.childNodes.length > 0) {
                 masonryEl.appendChild(fragment);
             }
+        }).catch(function () {
+            // 分页失败已提示；过期渲染直接丢弃
         });
     }
 
@@ -639,15 +684,18 @@
             return item;
         }
 
-        // 初始高度用估算值，加载缩略图后按原图比例更新
-        itemHeights[index] = ESTIMATED_HEIGHT;
-        item.style.height = ESTIMATED_HEIGHT + 'px';
+        // 重建时沿用已测得高度，避免滚回可视区时先缩回估算高度
+        var keptHeight = itemHeights[index] || ESTIMATED_HEIGHT;
+        itemHeights[index] = keptHeight;
+        item.style.height = keptHeight + 'px';
 
         var imgEl = document.createElement('img');
         // 懒加载：先不设src，通过 IntersectionObserver + fetch 触发
-        imgEl.dataset.lazySrc = API_BASE + '/api/thumbnail/' + img.id +
-            '?w=' + waterfallDisplayWidthPx();
+        imgEl.dataset.lazySrc = withDirCacheKey(
+            API_BASE + '/api/thumbnail/' + img.id + '?w=' + waterfallDisplayWidthPx()
+        );
         imgEl.dataset.index = index;
+        imgEl.dataset.imageId = img.id;
         imgEl.alt = img.filename;
         imgEl.addEventListener('load', function () {
             this.classList.add('loaded');
@@ -774,10 +822,10 @@
     var groupState = { active: false, members: [], currentIndex: 0, prefix: '', loading: false };
 
     function viewerPreviewUrl(imageId) {
-        return API_BASE + '/api/viewer/' + encodeURIComponent(imageId);
+        return withDirCacheKey(API_BASE + '/api/viewer/' + encodeURIComponent(imageId));
     }
     function viewerOriginalUrl(imageId) {
-        return API_BASE + '/api/original/' + encodeURIComponent(imageId);
+        return withDirCacheKey(API_BASE + '/api/original/' + encodeURIComponent(imageId));
     }
     function prefetchViewerPreview(imageId) {
         if (!imageId) return;
@@ -795,7 +843,7 @@
         currentViewerId = imageId;
         viewerState.loadGen += 1;
         viewerState.usingOriginal = !!opts.original;
-        viewerImage.classList.remove('viewer-ready');
+        viewerImage.classList.remove('viewer-ready', 'viewer-error');
         viewerImage.src = opts.original ? viewerOriginalUrl(imageId) : viewerPreviewUrl(imageId);
         if (groupState.active) prefetchAdjacentGroupPreviews();
     }
@@ -825,6 +873,15 @@
         });
     }, { root: groupFilmstrip, rootMargin: '40px', threshold: 0 });
 
+    function clearFilmstrip() {
+        if (!groupFilmstrip) return;
+        var thumbs = groupFilmstrip.querySelectorAll('img');
+        for (var i = 0; i < thumbs.length; i++) {
+            groupThumbObserver.unobserve(thumbs[i]);
+        }
+        groupFilmstrip.innerHTML = '';
+    }
+
     function resetGroupState() {
         groupState.active = false;
         groupState.members = [];
@@ -833,7 +890,7 @@
         groupState.loading = false;
         if (btnViewerGroup) btnViewerGroup.classList.remove('active', 'loading');
         if (groupPanel) groupPanel.style.display = 'none';
-        if (groupFilmstrip) groupFilmstrip.innerHTML = '';
+        clearFilmstrip();
         if (groupPanelTitle) groupPanelTitle.textContent = '';
         var viewerModalEl = $('#viewer-modal');
         if (viewerModalEl) viewerModalEl.classList.remove('group-open');
@@ -861,14 +918,16 @@
     }
 
     function renderFilmstrip() {
-        groupFilmstrip.innerHTML = '';
+        clearFilmstrip();
         groupState.members.forEach(function (member, idx) {
             var thumb = document.createElement('div');
             thumb.className = 'group-thumb' + (idx === groupState.currentIndex ? ' active' : '');
             thumb.dataset.index = idx;
             var imgEl = document.createElement('img');
             imgEl.alt = member.filename;
-            imgEl.dataset.lazySrc = API_BASE + '/api/filmstrip/' + encodeURIComponent(member.id);
+            imgEl.dataset.lazySrc = withDirCacheKey(
+                API_BASE + '/api/filmstrip/' + encodeURIComponent(member.id)
+            );
             imgEl.addEventListener('load', function () { this.classList.add('loaded'); });
             thumb.appendChild(imgEl);
             thumb.addEventListener('click', function () {
@@ -987,7 +1046,7 @@
         viewerModal.style.display = 'none';
         viewerImage.src = '';
         viewerImage.style.transform = '';
-        viewerImage.classList.remove('viewer-ready');
+        viewerImage.classList.remove('viewer-ready', 'viewer-error');
         resetPinchZoom();
         if (viewerOpen) {
             viewerOpen = false;
@@ -1008,11 +1067,21 @@
             viewerModal.style.display = 'none';
             viewerImage.src = '';
             viewerImage.style.transform = '';
-            viewerImage.classList.remove('viewer-ready');
+            viewerImage.classList.remove('viewer-ready', 'viewer-error');
             resetPinchZoom();
         }
     });
-    viewerImage.addEventListener('load', function () { viewerImage.classList.add('viewer-ready'); });
+    viewerImage.addEventListener('load', function () {
+        viewerImage.classList.remove('viewer-error');
+        viewerImage.classList.add('viewer-ready');
+    });
+    viewerImage.addEventListener('error', function () {
+        if (!viewerOpen || !currentViewerId) return;
+        if (!viewerImage.getAttribute('src')) return;
+        viewerImage.classList.add('viewer-error');
+        viewerImage.classList.add('viewer-ready');
+        showToast('图片加载失败');
+    });
     function resetPinchZoom() { pinchState.scale = 1; pinchState.lastScale = 1; pinchState.posX = 0; pinchState.posY = 0; pinchState.lastPosX = 0; pinchState.lastPosY = 0; isZoomedToMax = false; }
     function getDistance(t1, t2) { var dx = t1.clientX - t2.clientX, dy = t1.clientY - t2.clientY; return Math.sqrt(dx * dx + dy * dy); }
     function applyTransform() { viewerImage.style.transform = 'translate(' + pinchState.posX + 'px,' + pinchState.posY + 'px) scale(' + pinchState.scale + ')'; }

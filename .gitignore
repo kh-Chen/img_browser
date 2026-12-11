@@ -7,3 +7,4 @@ imgbrowser.pid
 logs/
 .env
 .DS_Store
+.pytest_cache/

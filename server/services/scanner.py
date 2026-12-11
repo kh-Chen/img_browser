@@ -27,7 +27,8 @@ _WIN_BLOCKED_NAMES = {
     "system volume information",
 }
 
-_NATURAL_SPLIT = re.compile(r"(\d+)")
+# 仅按 ASCII 数字切分。Unicode 数字（如 ①、²、全角数字）保持为文本，避免 int() 失败。
+_NATURAL_SPLIT = re.compile(r"([0-9]+)")
 
 # 扫描深度语义：选中目录为第 1 层，最多再向下 2 层子目录（合计最多 3 层）。
 # 例：base/a.jpg、base/d1/b.jpg、base/d1/d2/c.jpg 会收录；base/d1/d2/d3/d.jpg 不会。
@@ -43,11 +44,18 @@ def _dir_depth(root: str, base: str) -> int:
 
 
 def natural_sort_key(text: str) -> list:
-    """自然排序键：img2 < img10"""
-    return [
-        int(part) if part.isdigit() else part.lower()
-        for part in _NATURAL_SPLIT.split(text)
-    ]
+    """
+    自然排序键：img2 < img10。
+    仅把 ASCII 数字转成整数；其余片段按文本比较。
+    每段使用 (类型, 数值, 文本)，避免数字与字符串直接比较触发 TypeError。
+    """
+    key = []
+    for part in _NATURAL_SPLIT.split(text or ""):
+        if part.isascii() and part.isdigit():
+            key.append((0, int(part), ""))
+        else:
+            key.append((1, 0, part.lower()))
+    return key
 
 
 def sort_images_by_filename(images: list[dict]) -> list[dict]:
